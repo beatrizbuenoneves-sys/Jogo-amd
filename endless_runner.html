@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Corrida Infinita - Runner</title>
+<style>
+  html,body{height:100%;margin:0;background:linear-gradient(#7ec8ff,#bfe6ff);font-family:Inter,system-ui,Arial}
+  #gameWrap{display:flex;align-items:center;justify-content:center;height:100%}
+  canvas{background:linear-gradient(#7fce6b,#3fb34a);border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,0.2)}
+  .ui{position:fixed;left:20px;top:20px;color:#fff;font-weight:700;text-shadow:0 2px 6px rgba(0,0,0,0.4)}
+  .hint{position:fixed;right:20px;top:20px;color:#fff;opacity:0.9}
+  .controls{position:fixed;left:50%;transform:translateX(-50%);bottom:20px;display:flex;gap:8px}
+  .btn{padding:10px 14px;border-radius:10px;background:rgba(255,255,255,0.85);border:none;font-weight:700}
+</style>
+</head>
+<body>
+<div id="gameWrap">
+  <canvas id="c" width="900" height="500"></canvas>
+</div>
+<div class="ui" id="score">Pontuação: 0</div>
+<div class="hint" id="speed">Velocidade: 1.0x</div>
+<div class="controls">
+  <button class="btn" id="leftBtn">←</button>
+  <button class="btn" id="jumpBtn">Pular</button>
+  <button class="btn" id="rightBtn">→</button>
+</div>
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+
+  const lanes = 3;
+  const laneWidth = canvas.width / 3;
+  const groundY = canvas.height - 100;
+
+  // Player
+  const player = {
+    lane: 1, // 0,1,2
+    x: laneWidth * 1 + laneWidth/2,
+    y: groundY - 60,
+    width: 48,
+    height: 60,
+    vy: 0,
+    isJumping: false
+  };
+
+  // Game state
+  let obstacles = [];
+  let spawnTimer = 0;
+  let spawnInterval = 90; // frames
+  let frame = 0;
+  let score = 0;
+  let speed = 4;
+  let gameOver = false;
+
+  // Controls
+  function goLeft(){ if(gameOver) return; player.lane = Math.max(0, player.lane-1); updatePlayerX(); }
+  function goRight(){ if(gameOver) return; player.lane = Math.min(lanes-1, player.lane+1); updatePlayerX(); }
+  function jump(){ if(gameOver) return; if(!player.isJumping){ player.vy = -14; player.isJumping = true; } }
+
+  document.getElementById('leftBtn').addEventListener('click', goLeft);
+  document.getElementById('rightBtn').addEventListener('click', goRight);
+  document.getElementById('jumpBtn').addEventListener('click', jump);
+
+  // Keyboard
+  window.addEventListener('keydown', (e) => {
+    if(e.code === 'ArrowLeft') goLeft();
+    if(e.code === 'ArrowRight') goRight();
+    if(e.code === 'Space' || e.code === 'ArrowUp') jump();
+    if(e.code === 'KeyR' && gameOver){ resetGame(); }
+  });
+
+  // Touch swipe
+  let touchStartX = null, touchStartY = null;
+  canvas.addEventListener('touchstart', e => {
+    const t = e.touches[0];
+    touchStartX = t.clientX; touchStartY = t.clientY;
+  });
+  canvas.addEventListener('touchend', e => {
+    if(touchStartX === null) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touchStartX;
+    const dy = t.clientY - touchStartY;
+    if(Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 30){
+      if(dx < 0) goLeft(); else goRight();
+    } else if(dy < -30){
+      jump();
+    } else {
+      // tap: jump
+      jump();
+    }
+    touchStartX = null; touchStartY = null;
+  });
+
+  function updatePlayerX(){
+    player.x = player.lane * laneWidth + laneWidth/2;
+  }
+
+  function spawnObstacle(){
+    const kind = Math.random() < 0.6 ? 'low' : 'tall'; // low: need to jump; tall: change lane
+    const lane = Math.floor(Math.random()*lanes);
+    const width = 40 + Math.random()*30;
+    const height = kind === 'low' ? 40 : 90;
+    obstacles.push({
+      x: canvas.width + 50,
+      lane,
+      y: groundY - height,
+      width,
+      height,
+      kind
+    });
+  }
+
+  function update(){
+    if(gameOver) return;
+    frame++;
+    spawnTimer++;
+    if(spawnTimer >= spawnInterval){
+      spawnTimer = 0;
+      spawnInterval = Math.max(30, 90 - Math.floor(score/100)); // spawn faster as score increases
+      spawnObstacle();
+    }
+
+    // update obstacles
+    for(let i=obstacles.length-1;i>=0;i--){
+      obstacles[i].x -= speed;
+      if(obstacles[i].x + obstacles[i].width < -50) obstacles.splice(i,1);
+    }
+
+    // player jump physics
+    player.vy += 0.7; // gravity
+    player.y += player.vy;
+    if(player.y >= groundY - player.height){ player.y = groundY - player.height; player.vy = 0; player.isJumping = false; }
+
+    // collision
+    for(const ob of obstacles){
+      const obCenterX = ob.x + ob.width/2;
+      const obX = ob.x;
+      const playerCenterX = player.x;
+      // same lane collision only
+      if(ob.lane === player.lane){
+        // simple AABB
+        const px = playerCenterX - player.width/2;
+        const py = player.y;
+        if(px < ob.x + ob.width && px + player.width > ob.x &&
+           py < ob.y + ob.height && py + player.height > ob.y){
+             // collision detection finer: if obstacle is 'low' and player is above it (jumping high), ignore
+             if(ob.kind === 'low' && (player.y + player.height) < ob.y + 12) {
+               // passed above
+             } else {
+               gameOver = true;
+             }
+        }
+      }
+    }
+
+    // increase difficulty and score
+    score += 1;
+    if(frame % 120 === 0){ speed += 0.05; }
+    document.getElementById('score').textContent = 'Pontuação: ' + Math.floor(score/10);
+    document.getElementById('speed').textContent = 'Velocidade: ' + (speed/4).toFixed(2) + 'x';
+  }
+
+  function drawBackground(){
+    // sky already set by css, draw distant buildings
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    for(let i=0;i<8;i++){
+      ctx.fillRect((i*140 + (frame*0.3 % 140))%canvas.width - 80, groundY - 180 - ((i%3)*20), 80, 180);
+    }
+    ctx.restore();
+
+    // path
+    ctx.fillStyle = '#6b4f2b';
+    ctx.fillRect(0, groundY, canvas.width, 120);
+    // lane separators
+    for(let i=1;i<lanes;i++){
+      const x = i*laneWidth;
+      ctx.strokeStyle = 'rgba(255,255,255,0.15)';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([20,12]);
+      ctx.beginPath();
+      ctx.moveTo(x, groundY+20);
+      ctx.lineTo(x, canvas.height-20);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  function drawPlayer(){
+    // simple runner with head and body
+    const px = player.x - player.width/2;
+    const py = player.y;
+    // shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.15)';
+    ctx.beginPath();
+    ctx.ellipse(player.x, groundY + 10, 28, 8, 0, 0, Math.PI*2);
+    ctx.fill();
+
+    // body
+    ctx.fillStyle = '#ffcc00';
+    ctx.fillRect(px, py, player.width, player.height);
+    // head
+    ctx.fillStyle = '#f4cfb5';
+    ctx.fillRect(px+6, py-18, player.width-12, 18);
+    // eyes
+    ctx.fillStyle = '#222';
+    ctx.fillRect(px+12, py-12, 6,6);
+    ctx.fillRect(px+player.width-20, py-12, 6,6);
+  }
+
+  function drawObstacles(){
+    for(const ob of obstacles){
+      const x = ob.x;
+      const y = ob.y;
+      // shadow
+      ctx.fillStyle = 'rgba(0,0,0,0.18)';
+      ctx.fillRect(x-6, groundY+6, ob.width+12, 8);
+      // body
+      if(ob.kind === 'low'){
+        ctx.fillStyle = '#a83a2a';
+        ctx.fillRect(x, y, ob.width, ob.height);
+        // stripes
+        ctx.fillStyle = 'rgba(255,255,255,0.12)';
+        for(let i=0;i<3;i++) ctx.fillRect(x+6 + i*10, y+6, 6, ob.height-12);
+      } else {
+        ctx.fillStyle = '#444';
+        ctx.fillRect(x, y, ob.width, ob.height);
+        ctx.fillStyle = '#222';
+        ctx.fillRect(x+6, y+6, ob.width-12, ob.height-12);
+      }
+    }
+  }
+
+  function render(){
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    drawBackground();
+    drawObstacles();
+    drawPlayer();
+
+    if(gameOver){
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 36px Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText('Game Over', canvas.width/2, canvas.height/2 - 30);
+      ctx.font = '20px Arial';
+      ctx.fillText('Pontuação: ' + Math.floor(score/10), canvas.width/2, canvas.height/2 + 5);
+      ctx.fillText('Pressione R para reiniciar', canvas.width/2, canvas.height/2 + 40);
+    }
+  }
+
+  function loop(){
+    update();
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  function resetGame(){
+    obstacles = [];
+    spawnTimer = 0;
+    spawnInterval = 90;
+    frame = 0;
+    score = 0;
+    speed = 4;
+    player.lane = 1;
+    updatePlayerX();
+    player.y = groundY - player.height;
+    player.vy = 0;
+    player.isJumping = false;
+    gameOver = false;
+  }
+
+  // initial draw
+  updatePlayerX();
+  loop();
+
+})();
+</script>
+</body>
+</html>

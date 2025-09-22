@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>Corrida Infinita — Runner PRO</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#2E8B57"/>
+<style>
+  :root{ --bg1:#76c7ff; --bg2:#bfe6ff; --ground:#3a2b1f; --path:#5c3f25; --accent:#ffcf2a}
+  html,body{height:100%;margin:0;background:linear-gradient(var(--bg1),var(--bg2));font-family:Inter,system-ui,Arial,-apple-system; -webkit-tap-highlight-color: transparent;}
+  #app{height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:8px;box-sizing:border-box;}
+  canvas{width:100%;max-width:1100px;height:60vh;border-radius:14px;box-shadow:0 12px 36px rgba(0,0,0,0.22);background:linear-gradient(180deg,#8fd5ff 0%, #66c1ff 60%);display:block;}
+  .topbar{width:100%;max-width:1100px;display:flex;justify-content:space-between;align-items:center;color:#fff;font-weight:700;text-shadow:0 2px 6px rgba(0,0,0,0.35)}
+  .controls{display:flex;gap:8px}
+  .btn{background:rgba(255,255,255,0.9);border:0;padding:10px 12px;border-radius:12px;font-weight:800;box-shadow:0 6px 18px rgba(0,0,0,0.12)}
+  .hint{opacity:0.95;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,0.3)}
+  .floating-ui{position:fixed;left:12px;bottom:12px;display:flex;flex-direction:column;gap:8px;z-index:20;}
+  .floating-ui button{padding:10px;border-radius:10px;border:0;background:rgba(255,255,255,0.95);font-weight:800;box-shadow:0 6px 18px rgba(0,0,0,0.12)}
+  .mobile-tips{font-size:13px;opacity:0.95;color:#fff;}
+  @media (max-width:600px){
+    canvas{height:64vh;border-radius:10px;}
+    .topbar{font-size:14px}
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="topbar">
+    <div id="score" class="hint">Pontuação: 0</div>
+    <div class="controls">
+      <button class="btn" id="leftBtn">←</button>
+      <button class="btn" id="jumpBtn">Pular</button>
+      <button class="btn" id="rightBtn">→</button>
+    </div>
+  </div>
+  <canvas id="gameCanvas" width="1100" height="650" aria-label="Jogo corrida infinita"></canvas>
+  <div style="max-width:1100px;display:flex;justify-content:space-between;align-items:center">
+    <div class="mobile-tips">Toque/Deslize para controlar no celular • Toque duas vezes para turbo</div>
+    <div style="color:#fff;font-weight:700;text-shadow:0 2px 6px rgba(0,0,0,0.35)">Runner PRO</div>
+  </div>
+</div>
+<div class="floating-ui">
+  <button id="muteBtn">🔊 Som</button>
+  <button id="pwaBtn">Instalar (PWA)</button>
+</div>
+
+<script>
+// Responsive canvas sizing
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+let DPR = Math.min(window.devicePixelRatio || 1, 2);
+function resizeCanvas(){
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = Math.round(rect.width * DPR);
+  canvas.height = Math.round(rect.height * DPR);
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+// Game constants
+const LANES = 3;
+let laneWidth = canvas.width / LANES; // will scale with DPR but we use canvas coords
+let groundY = canvas.height - 120;
+let gameRunning = true;
+
+// Player with simple frame animation (legs)
+const player = {
+  lane:1, x:0, y:0, width:60, height:78, vy:0, isJumping:false,
+  bob:0, bobDir:1, turbo:false, turboTimer:0
+};
+
+function updateLaneWidth(){ laneWidth = canvas.width / LANES; player.x = player.lane*laneWidth + laneWidth/2; }
+updateLaneWidth();
+
+// Obstacles and collectibles
+let obstacles = [];
+let coins = [];
+let particles = [];
+let frame = 0;
+let score = 0;
+let speed = 4;
+let spawnTimer = 0;
+let spawnInterval = 80;
+let gameOver = false;
+
+// Audio toggle (using WebAudio for simple sounds)
+let audioCtx = null;
+let soundOn = true;
+function initAudio(){ if(audioCtx) return; try{ audioCtx = new (window.AudioContext || window.webkitAudioContext)(); }catch(e){ audioCtx = null; } }
+function beep(freq=440, time=0.08){ if(!soundOn||!audioCtx) return; const o = audioCtx.createOscillator(); const g = audioCtx.createGain(); o.frequency.value = freq; o.type='sine'; g.gain.value=0.0001; o.connect(g); g.connect(audioCtx.destination); const now=audioCtx.currentTime; g.gain.linearRampToValueAtTime(0.12, now+0.002); g.gain.exponentialRampToValueAtTime(0.0001, now+time); o.start(now); o.stop(now+time+0.02); }
+
+// Controls
+function goLeft(){ if(gameOver) return; player.lane = Math.max(0, player.lane-1); animateLaneChange(); }
+function goRight(){ if(gameOver) return; player.lane = Math.min(LANES-1, player.lane+1); animateLaneChange(); }
+function jump(){ if(gameOver) return; if(!player.isJumping){ player.vy = -16; player.isJumping = true; initAudio(); beep(520,0.06); } }
+function turbo(){ if(gameOver) return; player.turbo = true; player.turboTimer = 60; initAudio(); beep(880,0.08); }
+
+document.getElementById('leftBtn').addEventListener('click', goLeft);
+document.getElementById('rightBtn').addEventListener('click', goRight);
+document.getElementById('jumpBtn').addEventListener('click', jump);
+document.getElementById('muteBtn').addEventListener('click', () => { soundOn = !soundOn; document.getElementById('muteBtn').textContent = soundOn? '🔊 Som' : '🔈 Mudo'; if(soundOn) initAudio(); });
+document.getElementById('pwaBtn').addEventListener('click', async ()=>{ if(window.deferredPrompt){ window.deferredPrompt.prompt(); const choice=await window.deferredPrompt.userChoice; window.deferredPrompt=null; } else alert('Siga as instruções do seu navegador para instalar.'); });
+
+window.addEventListener('keydown', (e)=>{ if(e.code==='ArrowLeft') goLeft(); if(e.code==='ArrowRight') goRight(); if(e.code==='Space'||e.code==='ArrowUp') jump(); if(e.code==='KeyT') turbo(); if(e.code==='KeyR' && gameOver) resetGame(); });
+
+// touch controls (swipe + tap + double-tap)
+let lastTap = 0;
+let tstartX=null, tstartY=null;
+canvas.addEventListener('touchstart', e=>{ const t=e.touches[0]; tstartX=t.clientX; tstartY=t.clientY; const now=Date.now(); if(now-lastTap<300){ turbo(); } lastTap=now; });
+canvas.addEventListener('touchend', e=>{
+  if(tstartX===null) return;
+  const t = e.changedTouches[0];
+  const dx = t.clientX - tstartX, dy = t.clientY - tstartY;
+  if(Math.abs(dx) > Math.abs(dy) && Math.abs(dx)>30){ if(dx<0) goLeft(); else goRight(); }
+  else if(dy < -30) jump();
+  else { jump(); }
+  tstartX=null; tstartY=null;
+});
+
+// mouse click for desktop: click on left/right half to move, double click for turbo
+canvas.addEventListener('dblclick', ()=> turbo());
+canvas.addEventListener('click', (e)=>{
+  const r = canvas.getBoundingClientRect();
+  const cx = e.clientX - r.left;
+  if(cx < r.width/3) goLeft();
+  else if(cx > r.width*2/3) goRight();
+  else jump();
+});
+
+// helper: animate lane change smoothly
+let laneAnim = null;
+function animateLaneChange(){ if(laneAnim) laneAnim.progress=1; const startX = player.x; const targetX = player.lane*laneWidth + laneWidth/2; laneAnim = {startX, targetX, progress:0}; }
+
+// spawn obstacle or coin
+function spawnObstacle(){
+  if(Math.random()<0.55){
+    // obstacle
+    const lane = Math.floor(Math.random()*LANES);
+    const kind = Math.random()<0.7?'low':'tall';
+    const w = 36 + Math.random()*30;
+    const h = kind==='low'?36:110;
+    obstacles.push({x:canvas.width+50, lane, y:groundY-h, width:w, height:h, kind});
+  } else {
+    // coin
+    const lane = Math.floor(Math.random()*LANES);
+    coins.push({x:canvas.width+50, lane, y:groundY-60, r:12, rot:Math.random()*Math.PI*2});
+  }
+}
+
+// particles for effects
+function emitParticles(x,y,count=10){
+  for(let i=0;i<count;i++){
+    particles.push({x,y,vx:(Math.random()-0.5)*6, vy:(Math.random()-0.8)*6, life:40+Math.random()*20, size:2+Math.random()*4});
+  }
+}
+
+// update loop
+function update(){
+  if(gameOver) return;
+  frame++; spawnTimer++;
+  if(spawnTimer>=spawnInterval){ spawnTimer=0; spawnInterval = Math.max(30, 80 - Math.floor(score/150)); spawnObstacle(); }
+  // update obstacles & coins
+  const s = speed * (player.turbo?1.8:1);
+  for(let i=obstacles.length-1;i>=0;i--){
+    obstacles[i].x -= s;
+    if(obstacles[i].x + obstacles[i].width < -60) obstacles.splice(i,1);
+  }
+  for(let i=coins.length-1;i>=0;i--){
+    coins[i].x -= s;
+    coins[i].rot += 0.15;
+    if(coins[i].x + 40 < -60) coins.splice(i,1);
+  }
+  // particles
+  for(let i=particles.length-1;i>=0;i--){
+    const p = particles[i]; p.x += p.vx; p.y += p.vy; p.vy += 0.25; p.life--; if(p.life<=0) particles.splice(i,1);
+  }
+  // physics
+  player.vy += 0.8; player.y += player.vy;
+  if(player.y >= groundY - player.height){ player.y = groundY - player.height; player.vy=0; player.isJumping=false; }
+  // lane animation smooth
+  if(laneAnim && laneAnim.progress<1){
+    laneAnim.progress += 0.12;
+    const t = Math.min(1, laneAnim.progress);
+    player.x = laneAnim.startX + (laneAnim.targetX - laneAnim.startX) * (1 - Math.cos(t*Math.PI))/2;
+  } else {
+    player.x = player.lane*laneWidth + laneWidth/2;
+  }
+  // turbo timer
+  if(player.turbo){ player.turboTimer--; if(player.turboTimer<=0) player.turbo=false; }
+
+  // collision detection
+  // obstacles
+  for(const ob of obstacles){
+    if(ob.lane !== player.lane) continue;
+    const px = player.x - player.width/2;
+    if(px < ob.x + ob.width && px + player.width > ob.x){
+      if(player.y < ob.y + ob.height && player.y + player.height > ob.y){
+        // if low obstacle and player sufficiently above, ignore
+        if(ob.kind === 'low' && (player.y + player.height) < ob.y + 12) {
+          // passed above
+        } else {
+          // hit
+          gameOver = true;
+          initAudio();
+          beep(160,0.3);
+          emitParticles(player.x, player.y+player.height/2, 40);
+          break;
+        }
+      }
+    }
+  }
+
+  // coin collision
+  for(let i=coins.length-1;i>=0;i--){
+    const c = coins[i];
+    if(c.lane !== player.lane) continue;
+    const px = player.x - player.width/2;
+    if(px < c.x + c.r && px + player.width > c.x - c.r){
+      if(player.y < c.y + c.r && player.y + player.height > c.y - c.r){
+        // collect
+        coins.splice(i,1);
+        score += 250;
+        initAudio();
+        beep(720,0.06);
+        emitParticles(c.x, c.y, 8);
+      }
+    }
+  }
+
+  // scoring increments
+  score += Math.floor( (player.turbo?2:1) );
+  if(frame % 180 === 0) speed += 0.12;
+  document.getElementById('score').textContent = 'Pontuação: ' + score;
+}
+
+// drawing helper: rounded rect
+function roundRect(ctx,x,y,w,h,r){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.arcTo(x+w,y,x+w,y+h,r);
+  ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r);
+  ctx.arcTo(x,y,x+w,y,r);
+  ctx.closePath();
+}
+
+// draw loop
+function draw(){
+  // clear
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  // background parallax
+  const skyGrad = ctx.createLinearGradient(0,0,0,groundY);
+  skyGrad.addColorStop(0,'#9fe6ff'); skyGrad.addColorStop(1,'#66c1ff');
+  ctx.fillStyle = skyGrad; ctx.fillRect(0,0,canvas.width,groundY+120);
+  // parallax hills
+  for(let i=0;i<4;i++){
+    const offset = (frame*0.2*(i+1))%canvas.width;
+    ctx.fillStyle = `rgba(40,100,40,${0.06*(i+1)})`;
+    ctx.beginPath();
+    ctx.ellipse(canvas.width - offset - 200*(i+1), groundY - 80 - i*20, 450, 120, 0, 0, Math.PI*2);
+    ctx.fill();
+  }
+  // ground/path
+  ctx.fillStyle = '#4b2f1d'; ctx.fillRect(0,groundY,canvas.width,canvas.height-groundY);
+  // lanes
+  laneWidth = canvas.width / LANES;
+  for(let i=1;i<LANES;i++){
+    const x = i*laneWidth;
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)'; ctx.lineWidth=6; ctx.setLineDash([28,16]);
+    ctx.beginPath(); ctx.moveTo(x, groundY+30); ctx.lineTo(x, canvas.height-30); ctx.stroke(); ctx.setLineDash([]);
+  }
+
+  // draw obstacles
+  for(const ob of obstacles){
+    const x = ob.x;
+    const y = ob.y;
+    // shadow
+    ctx.fillStyle='rgba(0,0,0,0.22)'; roundRect(ctx,x-8, groundY+6, ob.width+16, 10,6); ctx.fill();
+    // body
+    if(ob.kind==='low'){
+      ctx.fillStyle = '#a83a2a'; roundRect(ctx,x,y,ob.width,ob.height,6); ctx.fill();
+      ctx.fillStyle='rgba(255,255,255,0.08)'; for(let s=0;s<3;s++) ctx.fillRect(x+6+s*10, y+6, 6, ob.height-12);
+    } else {
+      ctx.fillStyle = '#333'; roundRect(ctx,x,y,ob.width,ob.height,8); ctx.fill();
+      ctx.fillStyle='#222'; roundRect(ctx,x+6,y+8,ob.width-12,ob.height-16,6); ctx.fill();
+    }
+  }
+
+  // draw coins
+  for(const c of coins){
+    const cx = c.x;
+    const cy = c.y;
+    ctx.save();
+    ctx.translate(cx,cy);
+    ctx.rotate(c.rot);
+    // coin shadow
+    ctx.fillStyle='rgba(0,0,0,0.18)'; ctx.beginPath(); ctx.ellipse(0,16,16,6,0,0,Math.PI*2); ctx.fill();
+    // coin body
+    ctx.fillStyle='#ffd85a'; ctx.beginPath(); ctx.arc(0,0,14,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle='rgba(255,255,255,0.18)'; ctx.fillRect(-6,-3,12,6);
+    ctx.restore();
+  }
+
+  // draw player (animated)
+  const px = player.x - player.width/2;
+  const py = player.y;
+  // shadow
+  ctx.fillStyle='rgba(0,0,0,0.22)'; ctx.beginPath(); ctx.ellipse(player.x, groundY + 12, 36, 10, 0, 0, Math.PI*2); ctx.fill();
+  // body
+  const bodyW = player.width, bodyH = player.height;
+  ctx.save();
+  ctx.translate(px,py);
+  // bobbing animation
+  player.bob += 0.12*(player.isJumping?2:1);
+  const bobOffset = Math.sin(player.bob) * (player.isJumping?2:4);
+  ctx.translate(0, bobOffset);
+  roundRect(ctx,6,12,bodyW-12,bodyH-18,10); ctx.fillStyle='#ffcf2a'; ctx.fill();
+  // head
+  roundRect(ctx,12,-12,bodyW-24,28,8); ctx.fillStyle='#f4d6c1'; ctx.fill();
+  // eyes
+  ctx.fillStyle='#222'; ctx.fillRect(22,2,6,6); ctx.fillRect(bodyW-34,2,6,6);
+  // legs (swing) — simple
+  const legSwing = Math.sin(player.bob*1.6) * 8;
+  ctx.fillStyle='#2b2b2b'; roundRect(ctx,16,bodyH-6,12,24,6); ctx.fill();
+  ctx.save(); ctx.translate(bodyW-28, bodyH-6); ctx.rotate(legSwing * Math.PI/180); roundRect(ctx,0,0,12,24,6); ctx.fill(); ctx.restore();
+  ctx.restore();
+
+  // particles
+  for(const p of particles){
+    ctx.fillStyle='rgba(255,220,120,0.9)'; ctx.beginPath(); ctx.arc(p.x,p.y,p.size,0,Math.PI*2); ctx.fill();
+  }
+
+  // HUD overlay
+  ctx.fillStyle='rgba(0,0,0,0.18)'; roundRect(ctx,18,18,180,44,10); ctx.fill();
+  ctx.fillStyle='#fff'; ctx.font='18px system-ui'; ctx.textAlign='left'; ctx.fillText('Vel: '+ (speed.toFixed(2)), 32, 48);
+
+  // game over overlay
+  if(gameOver){
+    ctx.fillStyle='rgba(0,0,0,0.5)'; ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle='#fff'; ctx.font='bold 48px system-ui'; ctx.textAlign='center'; ctx.fillText('Game Over', canvas.width/2, canvas.height/2 - 20);
+    ctx.font='22px system-ui'; ctx.fillText('Pontuação: '+score, canvas.width/2, canvas.height/2 + 18);
+    ctx.font='16px system-ui'; ctx.fillText('Pressione R ou toque para reiniciar', canvas.width/2, canvas.height/2 + 56);
+  }
+}
+
+// main loop
+function loop(){
+  update(); draw();
+  requestAnimationFrame(loop);
+}
+
+// reset
+function resetGame(){
+  obstacles=[]; coins=[]; particles=[]; frame=0; score=0; speed=4; spawnTimer=0; spawnInterval=80; gameOver=false; player.lane=1; updateLaneWidth(); player.y = groundY - player.height;
+}
+canvas.addEventListener('click', ()=>{ if(gameOver) resetGame(); });
+window.addEventListener('keydown', (e)=>{ if(e.code==='KeyR' && gameOver) resetGame(); });
+
+// start values
+player.y = groundY - player.height;
+player.x = player.lane*laneWidth + laneWidth/2;
+loop();
+
+// resize handling to recalc groundY and laneWidth when layout changes
+new ResizeObserver(()=>{ const rect = canvas.getBoundingClientRect(); DPR = Math.min(window.devicePixelRatio || 1, 2); canvas.width = Math.round(rect.width * DPR); canvas.height = Math.round(rect.height * DPR); ctx.setTransform(DPR,0,0,DPR,0,0); groundY = canvas.height - Math.round(120 * (DPR/1)); updateLaneWidth(); }).observe(canvas);
+
+// Service worker registration for PWA (optional)
+if('serviceWorker' in navigator){
+  navigator.serviceWorker.register('sw.js').catch(()=>{});
+}
+
+// PWA install prompt capture
+window.addEventListener('beforeinstallprompt', (e)=>{
+  e.preventDefault();
+  window.deferredPrompt = e;
+  document.getElementById('pwaBtn').style.display = 'inline-block';
+});
+
+</script>
+</body>
+</html>
